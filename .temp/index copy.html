@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DevLog | 코딩 학습 아카이브</title>
+  
+  <!-- 별도 CSS 파일 없이 Tailwind CSS CDN 적용 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-white text-neutral-900 antialiased">
+
+  <!-- 1. 상단 헤더 -->
+  <header class="sticky top-0 z-20 bg-white/90 backdrop-blur border-b border-neutral-200">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <a href="#" class="text-lg font-bold tracking-tight">DevLog<span class="text-neutral-400">.</span></a>
+      <div class="flex items-center gap-2 w-full max-w-xs">
+        <label for="searchInput" class="sr-only">학습 노트 검색</label>
+        <input id="searchInput" type="search" placeholder="제목, 태그 검색..."
+               class="w-full px-3 py-1.5 text-sm bg-neutral-50 border border-neutral-200 rounded-lg focus:outline-none focus:border-neutral-900">
+      </div>
+    </div>
+  </header>
+
+  <!-- 2. 메인 콘텐츠 -->
+  <main class="max-w-5xl mx-auto px-4 sm:px-6 py-10">
+    <!-- 카테고리 필터 탭 -->
+    <nav aria-label="카테고리 필터" class="mb-8">
+      <ul id="categoryTabs" class="flex flex-wrap gap-2 text-xs font-medium"></ul>
+    </nav>
+
+    <!-- 학습 노트 카드 그리드 -->
+    <section aria-label="학습 노트 목록">
+      <div id="postGrid" class="grid grid-cols-1 md:grid-cols-2 gap-6"></div>
+      <p id="emptyState" class="hidden py-20 text-center text-sm text-neutral-400">
+        조건에 일치하는 학습 노트가 없습니다.
+      </p>
+    </section>
+  </main>
+
+  <!-- 3. 본문 상세 보기 모달 -->
+  <div id="postModal" class="hidden fixed inset-0 z-30 bg-black/50 flex items-center justify-center p-4">
+    <article class="bg-white w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-xl border border-neutral-200 p-6 sm:p-8 shadow-xl">
+      <div class="flex items-start justify-between gap-4 pb-4 border-b border-neutral-200">
+        <div>
+          <span id="modalCategory" class="text-xs font-semibold text-neutral-500 uppercase"></span>
+          <h2 id="modalTitle" class="mt-1 text-xl font-bold text-neutral-900"></h2>
+          <time id="modalDate" class="block mt-1 text-xs text-neutral-400"></time>
+        </div>
+        <button id="closeModalBtn" type="button" class="text-sm text-neutral-400 hover:text-black px-2 py-1 cursor-pointer">
+          닫기 ✕
+        </button>
+      </div>
+      <!-- Notion 블록 변환 HTML이 주입되는 영역 -->
+      <div id="modalBody" class="mt-6 space-y-4 text-sm text-neutral-700 leading-relaxed"></div>
+    </article>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. 설정 및 데이터 소스
+    //    - 추후 Cloudflare Workers 프록시 주소를 입력하면 Notion 실시간 연동 가능
+    // =========================================================================
+    const NOTION_PROXY_URL = ''; // 예: 'https://my-notion-proxy.workers.dev/posts'
+
+    const MOCK_POSTS = [
+      {
+        id: '1',
+        title: 'JavaScript 이벤트 루프와 마이크로태스크 큐',
+        category: 'JavaScript',
+        tags: ['비동기', 'Promise', 'EventLoop'],
+        summary: 'Call Stack, Microtask Queue, Macrotask Queue의 실행 우선순위를 코드 예제로 정리합니다.',
+        date: '2026-12-01',
+        content: `
+          <p>브라우저의 자바스크립트 엔진은 싱글 스레드이지만, Web APIs와 이벤트 루프를 통해 비동기 작업을 처리합니다.</p>
+          <pre class="p-4 bg-neutral-900 text-neutral-100 rounded-lg overflow-x-auto text-xs"><code>console.log('1');
+setTimeout(() => console.log('2'), 0);
+Promise.resolve().then(() => console.log('3'));
+// 출력 순서: 1 -> 3 -> 2</code></pre>
+          <p><code>Promise.then</code>은 마이크로태스크 큐에 들어가므로 <code>setTimeout</code>보다 먼저 실행됩니다.</p>
+        `
+      },
+      {
+        id: '2',
+        title: 'Tailwind CSS 반응형 그리드 레이아웃 패턴',
+        category: 'HTML/CSS',
+        tags: ['Tailwind', 'Grid', '반응형'],
+        summary: '별도의 미디어 쿼리 없이 grid-cols 유틸리티만으로 반응형 카드 UI를 설계하는 방법입니다.',
+        date: '2026-11-28',
+        content: `
+          <p>Tailwind는 모바일 우선(Mobile-First) 접근 방식을 사용합니다.</p>
+          <p><code>grid-cols-1 md:grid-cols-2 lg:grid-cols-3</code>처럼 브레이크포인트 접두사만 조합하면 CSS 파일 없이도 일관된 레이아웃을 유지할 수 있습니다.</p>
+        `
+      }
+    ];
+
+    // =========================================================================
+    // 2. 상태 관리
+    // =========================================================================
+    const state = {
+      posts: [],
+      category: 'ALL',
+      keyword: ''
+    };
+
+    // =========================================================================
+    // 3. 데이터 로드 (프록시 URL 유무에 따라 Notion API 또는 Mock 데이터 사용)
+    // =========================================================================
+    async function loadPosts() {
+      if (NOTION_PROXY_URL) {
+        try {
+          const res = await fetch(NOTION_PROXY_URL);
+          if (!res.ok) throw new Error('Notion 데이터 로드 실패');
+          state.posts = await res.json();
+        } catch (err) {
+          console.error(err);
+          state.posts = MOCK_POSTS;
+        }
+      } else {
+        state.posts = MOCK_POSTS;
+      }
+      renderCategories();
+      renderPosts();
+    }
+
+    // =========================================================================
+    // 4. UI 렌더링 함수
+    // =========================================================================
+    function renderCategories() {
+      const categories = ['ALL', ...new Set(state.posts.map((p) => p.category))];
+      document.getElementById('categoryTabs').innerHTML = categories.map((cat) => {
+        const active = state.category === cat;
+        return `
+          <li>
+            <button type="button" data-category="${cat}"
+              class="px-3.5 py-1.5 rounded-full border transition-colors cursor-pointer ${
+                active
+                  ? 'bg-neutral-900 text-white border-neutral-900'
+                  : 'bg-white text-neutral-600 border-neutral-200 hover:border-neutral-900'
+              }">
+              ${cat}
+            </button>
+          </li>
+        `;
+      }).join('');
+    }
+
+    function renderPosts() {
+      const kw = state.keyword.trim().toLowerCase();
+      const filtered = state.posts.filter((post) => {
+        const matchCat = state.category === 'ALL' || post.category === state.category;
+        const matchKw = !kw ||
+          post.title.toLowerCase().includes(kw) ||
+          post.summary.toLowerCase().includes(kw) ||
+          post.tags.some((t) => t.toLowerCase().includes(kw));
+        return matchCat && matchKw;
+      });
+
+      const gridEl = document.getElementById('postGrid');
+      const emptyEl = document.getElementById('emptyState');
+
+      if (filtered.length === 0) {
+        gridEl.innerHTML = '';
+        emptyEl.classList.remove('hidden');
+        return;
+      }
+      emptyEl.classList.add('hidden');
+
+      gridEl.innerHTML = filtered.map((post) => `
+        <article data-post-id="${post.id}"
+                 class="group p-6 bg-white border border-neutral-200 rounded-xl hover:border-neutral-900 transition-colors cursor-pointer flex flex-col justify-between">
+          <div>
+            <div class="flex items-center justify-between text-xs text-neutral-400 mb-2">
+              <span class="font-semibold text-neutral-700">${post.category}</span>
+              <time datetime="${post.date}">${post.date}</time>
+            </div>
+            <h3 class="text-base font-bold text-neutral-900 group-hover:underline underline-offset-4">
+              ${post.title}
+            </h3>
+            <p class="mt-2 text-sm text-neutral-600 line-clamp-2">${post.summary}</p>
+          </div>
+          <div class="mt-4 flex flex-wrap gap-1.5">
+            ${post.tags.map((tag) => `<span class="px-2 py-0.5 text-[11px] bg-neutral-100 text-neutral-600 rounded">#${tag}</span>`).join('')}
+          </div>
+        </article>
+      `).join('');
+    }
+
+    function openModal(postId) {
+      const post = state.posts.find((p) => p.id === postId);
+      if (!post) return;
+
+      document.getElementById('modalCategory').textContent = post.category;
+      document.getElementById('modalTitle').textContent = post.title;
+      document.getElementById('modalDate').textContent = post.date;
+      document.getElementById('modalBody').innerHTML = post.content;
+      document.getElementById('postModal').classList.remove('hidden');
+    }
+
+    // =========================================================================
+    // 5. 이벤트 바인딩
+    // =========================================================================
+    document.getElementById('categoryTabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-category]');
+      if (!btn) return;
+      state.category = btn.dataset.category;
+      renderCategories();
+      renderPosts();
+    });
+
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      state.keyword = e.target.value;
+      renderPosts();
+    });
+
+    document.getElementById('postGrid').addEventListener('click', (e) => {
+      const card = e.target.closest('article[data-post-id]');
+      if (card) openModal(card.dataset.postId);
+    });
+
+    document.getElementById('closeModalBtn').addEventListener('click', () => {
+      document.getElementById('postModal').classList.add('hidden');
+    });
+
+    document.getElementById('postModal').addEventListener('click', (e) => {
+      if (e.target.id === 'postModal') e.currentTarget.classList.add('hidden');
+    });
+
+    document.addEventListener('DOMContentLoaded', loadPosts);
+  </script>
+</body>
+</html>
